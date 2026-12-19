@@ -143,27 +143,40 @@ async function sendDiscordWebhook(logEntry, link) {
   const device = [logEntry.browser, logEntry.browserVersion].filter((v) => v && v !== 'Unknown').join(' ') || 'Unknown';
   const os = [logEntry.os, logEntry.osVersion].filter((v) => v && v !== 'Unknown').join(' ') || 'Unknown';
 
-  const content = [
-    '**Link clicked**',
-    `Code: ${logEntry.code}`,
-    `Target: ${link.originalUrl}`,
-    `IP: ${logEntry.ip || 'Unknown'}`,
-    `IPv4: ${logEntry.ipv4 || 'Unknown'}`,
-    `IPv6: ${logEntry.ipv6 || 'Unknown'}`,
-    `Location: ${location}`,
-    `Coords: ${coords}`,
-    `Timezone: ${logEntry.timezone || 'Unknown'}`,
-    `Device: ${device}`,
-    `OS: ${os}`,
-    `Referrer: ${logEntry.referrer || 'Direct'}`,
-    `Time: ${logEntry.timestamp}`,
-  ].join('\n');
+  const val = (v, fallback = 'Unknown') => {
+    const s = v == null ? '' : String(v).trim();
+    return s || fallback;
+  };
+
+  const embed = {
+    title: '🔗 Link Clicked',
+    color: 0x5865F2,
+    fields: [
+      { name: 'Code', value: `\`${val(logEntry.code)}\``, inline: true },
+      { name: 'IP', value: `\`${val(logEntry.ip)}\``, inline: true },
+      { name: 'Time', value: val(logEntry.timestamp), inline: false },
+      { name: 'Target', value: val(link && link.originalUrl), inline: false },
+      { name: 'IPv4', value: `\`${val(logEntry.ipv4)}\``, inline: true },
+      { name: 'IPv6', value: `\`${val(logEntry.ipv6)}\``, inline: true },
+      { name: 'Location', value: val(location), inline: true },
+      { name: 'Coords', value: val(coords), inline: true },
+      { name: 'Timezone', value: val(logEntry.timezone), inline: true },
+      { name: 'Referrer', value: val(logEntry.referrer, 'Direct'), inline: true },
+      { name: 'Browser / Device', value: val(device), inline: true },
+      { name: 'OS', value: val(os), inline: true },
+    ],
+    footer: { text: 'Link Logger' },
+    timestamp: logEntry.timestamp || new Date().toISOString(),
+  };
 
   try {
     const res = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'Link Logger', content }),
+      body: JSON.stringify({
+        username: 'Link Logger',
+        embeds: [embed],
+      }),
     });
     if (!res.ok) {
       const text = await res.text().catch(() => '');
