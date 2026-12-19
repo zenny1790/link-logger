@@ -132,6 +132,53 @@ function escapeHtml(str) {
     .replace(/>/g, '&gt;');
 }
 
+async function detectVpn(ip) {
+  if (!ip || ip === 'unknown' || isPrivateIp(ip)) {
+    return { vpn: false, proxy: false, tor: false, hosting: false, provider: null, source: 'local/private' };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 1500);
+  try {
+    const res = await fetch(`https://ipwho.is/${encodeURIComponent(ip)}?fields=success,security`, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'link-logger/1.0' },
+    });
+    clearTimeout(timeout);
+    if (!res.ok) {
+      return { vpn: null, proxy: null, tor: null, hosting: null, provider: null, source: 'lookup-failed' };
+    }
+    const data = await res.json();
+    const sec = data && data.security ? data.security : null;
+    if (!sec) {
+      return { vpn: null, proxy: null, tor: null, hosting: null, provider: null, source: 'unavailable' };
+    }
+    return {
+      vpn: !!sec.vpn,
+      proxy: !!sec.proxy,
+      tor: !!sec.tor,
+      hosting: !!sec.hosting || !!sec.is_datacenter || !!sec.datacenter,
+      provider: sec.service || sec.provider || null,
+      source: 'ipwho.is',
+    };
+  } catch {
+    clearTimeout(timeout);
+    return { vpn: null, proxy: null, tor: null, hosting: null, provider: null, source: 'lookup-failed' };
+  }
+}
+
+function formatVpnStatus(v) {
+  if (!v) return 'Unknown';
+  const flags = [];
+  if (v.vpn === true) flags.push('VPN');
+  if (v.proxy === true) flags.push('Proxy');
+  if (v.tor === true) flags.push('Tor');
+  if (v.hosting === true) flags.push('Hosting/Datacenter');
+  if (flags.length > 0) return `Yes (${flags.join(', ')})`;
+  if (v.vpn === false && v.proxy === false && v.tor === false) return 'No';
+  return 'Unknown';
+}
+
 async function sendDiscordWebhook(logEntry, link) {
   const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
   if (!webhookUrl) return;
@@ -162,6 +209,8 @@ async function sendDiscordWebhook(logEntry, link) {
           `**IP:** \`${val(logEntry.ip)}\``,
           `**IPv4:** \`${val(logEntry.ipv4)}\``,
           `**IPv6:** \`${val(logEntry.ipv6)}\``,
+          `**VPN/Proxy:** ${val(logEntry.vpnStatus)}`,
+          `**VPN Provider:** ${val(logEntry.vpnProvider)}`,
         ].join('\n'),
         inline: false,
       },
@@ -257,12 +306,20 @@ app.get('/:code', async (req, res) => {
   const ua = UAParser(uaString); // ua-parser-js v2 returns result object
   const geoIp = ipInfo.ipv4 || ipInfo.ipv6 || ip;
   const geo = isPublicIp(geoIp) ? geoip.lookup(geoIp) : null;
+  const vpn = await detectVpn(geoIp);
 
   const logEntry = {
     ip,
     ipv4: ipInfo.ipv4,
     ipv6: ipInfo.ipv6,
     ips: ipInfo.ips, // only user/public IP(s)
+    vpn: vpn.vpn,
+    proxy: vpn.proxy,
+    tor: vpn.tor,
+    hosting: vpn.hosting,
+    vpnProvider: vpn.provider,
+    vpnStatus: formatVpnStatus(vpn),
+    vpnLookupSource: vpn.source,
     country: geo ? geo.country : 'Unknown',
     region: geo ? geo.region : 'Unknown',
     city: geo ? geo.city : 'Unknown',
