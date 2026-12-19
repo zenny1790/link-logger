@@ -270,6 +270,35 @@ async function sendDiscordWebhook(logEntry, link) {
   }
 }
 
+app.post('/edit/:code', (req, res) => {
+  const adminToken = process.env.ADMIN_TOKEN;
+  if (!adminToken) {
+    return res.status(500).json({ error: 'ADMIN_TOKEN is not configured on the server.' });
+  }
+  const provided = req.headers['x-admin-token'];
+  if (!provided || provided !== adminToken) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  const code = req.params.code;
+  const linkData = links[code];
+  if (!linkData) return res.status(404).json({ error: 'Link not found' });
+
+  const originalUrl = safeUrl(req.body && req.body.url);
+  if (!originalUrl) {
+    return res.status(400).json({ error: 'Provide a valid http(s) URL in "url".' });
+  }
+
+  linkData.originalUrl = originalUrl;
+  res.json({
+    message: 'Link updated',
+    code,
+    originalUrl,
+    shortLink: `${req.protocol}://${req.get('host')}/${code}`,
+    logLink: `${req.protocol}://${req.get('host')}/log/${code}`,
+  });
+});
+
 app.post('/create', (req, res) => {
   const { url } = req.body || {};
   const originalUrl = safeUrl(url);

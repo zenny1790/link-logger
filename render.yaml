@@ -9,3 +9,5 @@ services:
     envVars:
       - key: DISCORD_WEBHOOK_URL
         sync: false
+      - key: ADMIN_TOKEN
+        sync: false
