@@ -148,26 +148,52 @@ async function sendDiscordWebhook(logEntry, link) {
     return s || fallback;
   };
 
+  const target = val(link && link.originalUrl);
+  const code = val(logEntry.code);
+
   const embed = {
     title: '🔗 Link Clicked',
     color: 0x5865F2,
+    description: `**Target:** ${target}\n**Code:** \`${code}\``,
     fields: [
-      { name: 'Code', value: `\`${val(logEntry.code)}\``, inline: true },
-      { name: 'IP', value: `\`${val(logEntry.ip)}\``, inline: true },
-      { name: 'Time', value: val(logEntry.timestamp), inline: false },
-      { name: 'Target', value: val(link && link.originalUrl), inline: false },
-      { name: 'IPv4', value: `\`${val(logEntry.ipv4)}\``, inline: true },
-      { name: 'IPv6', value: `\`${val(logEntry.ipv6)}\``, inline: true },
-      { name: 'City', value: val(logEntry.city), inline: true },
-      { name: 'Region', value: val(logEntry.region), inline: true },
-      { name: 'Country', value: val(logEntry.country), inline: true },
-      { name: 'Location', value: val(location), inline: false },
-      { name: 'Coords', value: val(coords), inline: true },
-      { name: 'Timezone', value: val(logEntry.timezone), inline: true },
-      { name: 'Referrer', value: val(logEntry.referrer, 'Direct'), inline: true },
-      { name: 'Browser / Device', value: val(device), inline: true },
-      { name: 'OS', value: val(os), inline: true },
-      { name: 'Language', value: val(logEntry.acceptLanguage), inline: true },
+      {
+        name: '🌐 Network',
+        value: [
+          `**IP:** \`${val(logEntry.ip)}\``,
+          `**IPv4:** \`${val(logEntry.ipv4)}\``,
+          `**IPv6:** \`${val(logEntry.ipv6)}\``,
+        ].join('\n'),
+        inline: false,
+      },
+      {
+        name: '📍 Location',
+        value: [
+          `**City:** ${val(logEntry.city)}`,
+          `**Region:** ${val(logEntry.region)}`,
+          `**Country:** ${val(logEntry.country)}`,
+          `**Coords:** ${val(coords)}`,
+          `**Timezone:** ${val(logEntry.timezone)}`,
+        ].join('\n'),
+        inline: true,
+      },
+      {
+        name: '💻 Device',
+        value: [
+          `**Browser:** ${val(device)}`,
+          `**OS:** ${val(os)}`,
+          `**Device:** ${val(logEntry.deviceType)}`,
+          `**Language:** ${val(logEntry.acceptLanguage)}`,
+        ].join('\n'),
+        inline: true,
+      },
+      {
+        name: '🧾 Request',
+        value: [
+          `**Referrer:** ${val(logEntry.referrer, 'Direct')}`,
+          `**Time:** ${val(logEntry.timestamp)}`,
+        ].join('\n'),
+        inline: false,
+      },
     ],
     footer: { text: 'Link Logger' },
     timestamp: logEntry.timestamp || new Date().toISOString(),
