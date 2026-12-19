@@ -1,0 +1,14 @@
+{
+  "name": "link-logger",
+  "version": "1.0.0",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.22.3",
+    "geoip-lite": "^1.4.10",
+    "ua-parser-js": "^2.0.11"
+  }
+}
