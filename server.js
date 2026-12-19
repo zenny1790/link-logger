@@ -140,7 +140,8 @@ async function detectVpn(ip) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 1500);
   try {
-    const res = await fetch(`https://ipwho.is/${encodeURIComponent(ip)}?fields=success,security`, {
+    // Free endpoint (no key). "proxy" may indicate VPN/proxy; it does not distinguish them perfectly.
+    const res = await fetch(`http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,message,proxy,hosting,mobile,isp,org,as`, {
       signal: controller.signal,
       headers: { 'User-Agent': 'link-logger/1.0' },
     });
@@ -149,17 +150,21 @@ async function detectVpn(ip) {
       return { vpn: null, proxy: null, tor: null, hosting: null, provider: null, source: 'lookup-failed' };
     }
     const data = await res.json();
-    const sec = data && data.security ? data.security : null;
-    if (!sec) {
-      return { vpn: null, proxy: null, tor: null, hosting: null, provider: null, source: 'unavailable' };
+    if (!data || data.status !== 'success') {
+      return { vpn: null, proxy: null, tor: null, hosting: null, provider: null, source: 'lookup-failed' };
     }
+
+    const proxy = !!data.proxy;
+    const hosting = !!data.hosting;
+    const provider = data.isp || data.org || (data.as ? String(data.as) : null) || null;
+
     return {
-      vpn: !!sec.vpn,
-      proxy: !!sec.proxy,
-      tor: !!sec.tor,
-      hosting: !!sec.hosting || !!sec.is_datacenter || !!sec.datacenter,
-      provider: sec.service || sec.provider || null,
-      source: 'ipwho.is',
+      vpn: proxy, // ip-api does not separate VPN vs proxy; treat proxy flag as VPN/proxy.
+      proxy,
+      tor: null, // not provided by this endpoint
+      hosting,
+      provider,
+      source: 'ip-api.com',
     };
   } catch {
     clearTimeout(timeout);
@@ -170,12 +175,11 @@ async function detectVpn(ip) {
 function formatVpnStatus(v) {
   if (!v) return 'Unknown';
   const flags = [];
-  if (v.vpn === true) flags.push('VPN');
-  if (v.proxy === true) flags.push('Proxy');
+  if (v.proxy === true || v.vpn === true) flags.push('VPN/Proxy');
   if (v.tor === true) flags.push('Tor');
   if (v.hosting === true) flags.push('Hosting/Datacenter');
   if (flags.length > 0) return `Yes (${flags.join(', ')})`;
-  if (v.vpn === false && v.proxy === false && v.tor === false) return 'No';
+  if (v.proxy === false && v.vpn === false && v.tor !== true) return 'No';
   return 'Unknown';
 }
 
