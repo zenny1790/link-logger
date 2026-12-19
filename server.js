@@ -14,53 +14,104 @@ app.use(express.urlencoded({ extended: true }));
 
 function normalizeIp(ip) {
   if (!ip) return '';
-  const v = String(ip).trim();
+  let v = String(ip).trim();
   if (!v) return '';
-  if (v.startsWith('::ffff:')) return v.slice(7);
-  return v;
+  // IPv4-mapped IPv6 (::ffff:1.2.3.4)
+  const mapped = v.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
+  if (mapped) return mapped[1];
+  // strip port from IPv4 ("1.2.3.4:1234")
+  const m = v.match(/^(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?$/);
+  if (m) return m[1];
+  // strip brackets from IPv6 "[::1]:1234"
+  const b = v.match(/^\[([^\]]+)\](?::\d+)?$/);
+  if (b) return b[1].toLowerCase();
+  return v.toLowerCase();
 }
 
-function getIp(req) {
-  // Collect candidate IPs from common proxy headers.
-  const headerCandidates = [
-    req.headers['cf-connecting-ip'],
-    req.headers['true-client-ip'],
-    req.headers['x-real-ip'],
-    req.headers['x-forwarded-for'],
-    req.ip,
-    req.socket && req.socket.remoteAddress,
-  ];
+function isIpv4(ip) {
+  return /^(\d{1,3}\.){3}\d{1,3}$/.test(ip || '');
+}
 
-  const all = [];
-  for (const c of headerCandidates) {
-    if (!c) continue;
-    const parts = Array.isArray(c) ? c : String(c).split(',');
-    for (const p of parts) {
-      const ip = normalizeIp(p);
-      if (ip && ip !== 'unknown' && !all.includes(ip)) all.push(ip);
-    }
-  }
-
-  const ipv4 = all.find((ip) => /^[0-9.]+$/.test(ip)) || null;
-  const ipv6 = all.find((ip) => ip.includes(':')) || null;
-  // Prefer IPv4 when available (easier to read), otherwise use the first IP.
-  const ip = ipv4 || all[0] || 'unknown';
-  return { ip, ipv4, ipv6, all };
+function isIpv6(ip) {
+  return !!ip && ip.includes(':');
 }
 
 function isPrivateIp(ip) {
+  if (!ip || ip === 'unknown') return true;
+  if (ip === '::1' || ip === '::' || ip === '0.0.0.0') return true;
+
+  if (isIpv4(ip)) {
+    return (
+      ip === '127.0.0.1' ||
+      ip.startsWith('10.') ||
+      ip.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(ip) ||
+      ip.startsWith('169.254.') ||
+      ip.startsWith('0.') ||
+      ip.startsWith('127.')
+    );
+  }
+
+  // IPv6 private/local ranges
+  const v = ip.toLowerCase();
   return (
-    !ip ||
-    ip === 'unknown' ||
-    ip === '::1' ||
-    ip === '127.0.0.1' ||
-    ip.startsWith('10.') ||
-    ip.startsWith('192.168.') ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(ip) ||
-    ip.startsWith('fc') ||
-    ip.startsWith('fd') ||
-    ip.startsWith('fe80:')
+    v === '::1' ||
+    v.startsWith('fc') || // unique local (fc00::/7)
+    v.startsWith('fd') ||
+    v.startsWith('fe80:') || // link-local
+    v.startsWith('::ffff:127.') ||
+    v.startsWith('ff') // multicast
   );
+}
+
+function isPublicIp(ip) {
+  return !!ip && ip !== 'unknown' && !isPrivateIp(ip);
+}
+
+function getClientIps(req) {
+  const pickFrom = (value) => {
+    if (!value) return [];
+    const parts = Array.isArray(value) ? value : String(value).split(',');
+    return parts.map(normalizeIp).filter(Boolean);
+  };
+
+  // Prefer headers that usually contain the real client IP.
+  const trusted = [];
+  for (const h of ['cf-connecting-ip', 'true-client-ip', 'x-real-ip']) {
+    trusted.push(...pickFrom(req.headers[h]));
+  }
+
+  // X-Forwarded-For can contain: client, proxy1, proxy2...
+  const xff = pickFrom(req.headers['x-forwarded-for']);
+
+  // Fallbacks
+  const fallback = [...pickFrom(req.ip), ...pickFrom(req.socket && req.socket.remoteAddress)];
+
+  const all = [...trusted, ...xff, ...fallback].filter((v) => v && v !== 'unknown');
+  const publicAll = all.filter(isPublicIp);
+
+  // Choose the best client IP:
+  // 1) trusted public header IP (cf-connecting-ip etc.)
+  // 2) first public IP from XFF (original client)
+  // 3) any public IP
+  // 4) first non-unknown IP
+  const trustedPublic = trusted.find(isPublicIp);
+  const xffPublic = xff.find(isPublicIp);
+  const chosen = trustedPublic || xffPublic || publicAll[0] || all[0] || 'unknown';
+
+  // Find best public IPv4/IPv6 for the user (prefer trusted/x-forwarded client values).
+  const ordered = [...trusted, ...xff, ...fallback, ...all];
+  const ipv4 = ordered.find((ip) => isIpv4(ip) && isPublicIp(ip)) || (isIpv4(chosen) ? chosen : null) || null;
+  const ipv6 = ordered.find((ip) => isIpv6(ip) && isPublicIp(ip)) || (isIpv6(chosen) ? chosen : null) || null;
+
+  // Only expose user/public IPs (no localhost/private/proxy internals).
+  let ips = [ipv4, ipv6].filter(Boolean);
+  if (ips.length === 0 && isPublicIp(chosen)) ips = [chosen];
+  if (ips.length === 0 && chosen && chosen !== 'unknown') ips = [chosen]; // last resort
+  ips = [...new Set(ips)];
+
+  const ip = ipv4 || ipv6 || chosen || 'unknown';
+  return { ip, ipv4, ipv6, ips };
 }
 
 function safeUrl(input) {
@@ -79,6 +130,48 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+async function sendDiscordWebhook(logEntry, link) {
+  const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
+  if (!webhookUrl) return;
+
+  const location = [logEntry.city, logEntry.region, logEntry.country]
+    .filter((v) => v && v !== 'Unknown')
+    .join(', ') || 'Unknown';
+  const coords = Array.isArray(logEntry.ll) ? logEntry.ll.join(', ') : 'Unknown';
+  const device = [logEntry.browser, logEntry.browserVersion].filter((v) => v && v !== 'Unknown').join(' ') || 'Unknown';
+  const os = [logEntry.os, logEntry.osVersion].filter((v) => v && v !== 'Unknown').join(' ') || 'Unknown';
+
+  const content = [
+    '**Link clicked**',
+    `Code: ${logEntry.code}`,
+    `Target: ${link.originalUrl}`,
+    `IP: ${logEntry.ip || 'Unknown'}`,
+    `IPv4: ${logEntry.ipv4 || 'Unknown'}`,
+    `IPv6: ${logEntry.ipv6 || 'Unknown'}`,
+    `Location: ${location}`,
+    `Coords: ${coords}`,
+    `Timezone: ${logEntry.timezone || 'Unknown'}`,
+    `Device: ${device}`,
+    `OS: ${os}`,
+    `Referrer: ${logEntry.referrer || 'Direct'}`,
+    `Time: ${logEntry.timestamp}`,
+  ].join('\n');
+
+  try {
+    const res = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'Link Logger', content }),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      console.error('Discord webhook failed:', res.status, text.slice(0, 200));
+    }
+  } catch (err) {
+    console.error('Discord webhook error:', err.message);
+  }
 }
 
 app.post('/create', (req, res) => {
@@ -108,30 +201,30 @@ app.post('/create', (req, res) => {
   });
 });
 
-app.get('/:code', (req, res) => {
+app.get('/:code', async (req, res) => {
   const code = req.params.code;
   const linkData = links[code];
 
   if (!linkData) return res.status(404).send('Link not found');
 
   // --- LOGGING ---
-  const ipInfo = getIp(req);
+  const ipInfo = getClientIps(req);
   const ip = ipInfo.ip;
   const uaString = req.headers['user-agent'] || '';
   const ua = UAParser(uaString); // ua-parser-js v2 returns result object
-  const geo = isPrivateIp(ip) ? null : geoip.lookup(ip);
+  const geoIp = ipInfo.ipv4 || ipInfo.ipv6 || ip;
+  const geo = isPublicIp(geoIp) ? geoip.lookup(geoIp) : null;
 
   const logEntry = {
-    ip, // preferred IP (IPv4 when available)
+    ip,
     ipv4: ipInfo.ipv4,
     ipv6: ipInfo.ipv6,
-    ips: ipInfo.all, // all IPs seen from headers (for debugging)
+    ips: ipInfo.ips, // only user/public IP(s)
     country: geo ? geo.country : 'Unknown',
     region: geo ? geo.region : 'Unknown',
     city: geo ? geo.city : 'Unknown',
     timezone: geo ? geo.timezone : 'Unknown',
     ll: geo ? geo.ll : null, // [lat, lon]
-    // Note: geoip-lite does not provide ISP/org. Use a MaxMind DB for ISP accuracy.
     browser: (ua.browser && ua.browser.name) || 'Unknown',
     browserVersion: (ua.browser && ua.browser.version) || 'Unknown',
     os: (ua.os && ua.os.name) || 'Unknown',
@@ -144,6 +237,9 @@ app.get('/:code', (req, res) => {
   };
 
   linkData.hits.push(logEntry);
+
+  // Send Discord webhook (best effort; does not block redirect on failure).
+  void sendDiscordWebhook({ ...logEntry, code }, linkData);
   // --- END LOGGING ---
 
   const target = escapeHtml(linkData.originalUrl);
